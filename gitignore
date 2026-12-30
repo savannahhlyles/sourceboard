@@ -1,0 +1,14 @@
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+
+# Dependencies (future)
+node_modules/
+
+# API keys — NEVER commit these
+.env
+config.js

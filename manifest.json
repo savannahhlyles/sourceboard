@@ -1,10 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Sourceboard",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Turn any Pinterest board into a shoppable product list within your budget.",
   "permissions": ["activeTab", "storage"],
-  "host_permissions": ["https://*.pinterest.com/*"],
+  "host_permissions": [
+    "https://*.pinterest.com/*",
+    "https://i.pinimg.com/*",
+    "https://generativelanguage.googleapis.com/*"
+  ],
   "action": {
     "default_popup": "popup/popup.html",
     "default_icon": {

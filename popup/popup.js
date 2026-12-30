@@ -1,24 +1,57 @@
-// Popup script — handles UI and communicates with the content script
+// Popup script — handles UI, scanning, and AI product sourcing
 
 document.addEventListener("DOMContentLoaded", () => {
   const scanBtn = document.getElementById("scanBtn");
   const statusMessage = document.getElementById("statusMessage");
   const initialState = document.getElementById("initialState");
   const resultsState = document.getElementById("resultsState");
+  const analyzingState = document.getElementById("analyzingState");
+  const productsState = document.getElementById("productsState");
   const boardTitle = document.getElementById("boardTitle");
   const pinCount = document.getElementById("pinCount");
   const pinGrid = document.getElementById("pinGrid");
   const sectionsContainer = document.getElementById("sectionsContainer");
 
-  // Both scan buttons do the same thing
+  // Budget elements
+  const budgetMin = document.getElementById("budgetMin");
+  const budgetMax = document.getElementById("budgetMax");
+  const sourceBtn = document.getElementById("sourceBtn");
+  const sourceError = document.getElementById("sourceError");
+
+  // Product elements
+  const startOverBtn = document.getElementById("startOverBtn");
+
+  let currentScanData = null;
+
+  // --- Event listeners ---
+
   scanBtn.addEventListener("click", startScan);
+  sourceBtn.addEventListener("click", startSourcing);
+
+  startOverBtn.addEventListener("click", () => {
+    showState("initial");
+    scanBtn.disabled = false;
+    scanBtn.textContent = "Scan This Board";
+    statusMessage.className = "status";
+    statusMessage.innerHTML =
+      "<p>Navigate to a Pinterest board, then hit scan to pull all your pins.</p>";
+  });
+
+  // --- On load: check for existing scan data ---
+  chrome.storage.local.get(["lastScan"], (stored) => {
+    if (stored.lastScan) {
+      currentScanData = stored.lastScan;
+      showResults(stored.lastScan);
+    }
+  });
+
+  // --- Scanning ---
 
   async function startScan() {
     scanBtn.disabled = true;
     scanBtn.innerHTML = '<span class="spinner"></span>Scanning...';
-    statusMessage.innerHTML = `
-      <p>Scrolling through your board to load all pins...</p>
-    `;
+    statusMessage.innerHTML =
+      "<p>Scrolling through your board to load all pins...</p>";
 
     try {
       const [tab] = await chrome.tabs.query({
@@ -43,6 +76,7 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
       }
 
+      currentScanData = response;
       showResults(response);
     } catch (err) {
       console.error("Scan failed:", err);
@@ -52,17 +86,17 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // --- Show scan results + budget UI ---
+
   function showResults(data) {
     boardTitle.textContent = data.boardTitle;
     pinCount.textContent = `${data.pinCount} pins`;
 
-    // Show thumbnail grid (first 9 pins that have images) with error handling
+    // Show thumbnail grid
     pinGrid.innerHTML = "";
     const pinsWithImages = data.pins.filter(
       (p) => p.imageUrl && p.imageUrl.startsWith("http")
     );
-    // Show exactly 9 thumbnails. We hide extras initially and
-    // promote them if an earlier one fails to load.
     const previewPins = pinsWithImages.slice(0, 15);
     let visibleCount = 0;
     for (const pin of previewPins) {
@@ -99,7 +133,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (hidden) hidden.style.display = "";
     }
 
-    // Show sections if the board has them
+    // Show sections
     sectionsContainer.innerHTML = "";
     if (data.hasSections && data.sections.length > 0) {
       const sectionLabel = document.createElement("div");
@@ -109,7 +143,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
       const sectionList = document.createElement("div");
       sectionList.className = "section-list";
-
       for (const section of data.sections) {
         const chip = document.createElement("a");
         chip.className = "section-chip";
@@ -119,7 +152,6 @@ document.addEventListener("DOMContentLoaded", () => {
         chip.title = `Open "${section.name}" section in Pinterest`;
         sectionList.appendChild(chip);
       }
-
       sectionsContainer.appendChild(sectionList);
 
       const sectionNote = document.createElement("p");
@@ -129,18 +161,102 @@ document.addEventListener("DOMContentLoaded", () => {
       sectionsContainer.appendChild(sectionNote);
     }
 
-    // Store the full scan data for later use (AI step)
+    // Store scan data
     chrome.storage.local.set({ lastScan: data });
 
     // Switch to results view
-    initialState.style.display = "none";
-    resultsState.style.display = "block";
+    showState("results");
 
     console.log(`Scanned ${data.pinCount} pins from "${data.boardTitle}"`);
-    console.log("Pin data:", data.pins);
-    if (data.sections?.length) {
-      console.log("Sections found:", data.sections);
+  }
+
+  // --- Product sourcing ---
+
+  async function startSourcing() {
+    const min = parseInt(budgetMin.value) || 10;
+    const max = parseInt(budgetMax.value) || 200;
+
+    if (min > max) {
+      showSourceError("Min budget can't be higher than max.");
+      return;
     }
+
+    if (!currentScanData || !currentScanData.pins?.length) {
+      showSourceError("No scan data. Scan a board first.");
+      return;
+    }
+
+    // Show analyzing state
+    document.getElementById("analyzingTitle").textContent =
+      currentScanData.boardTitle;
+    document.getElementById("analyzingCount").textContent =
+      `${currentScanData.pinCount} pins`;
+    showState("analyzing");
+
+    // Send to background worker
+    const response = await chrome.runtime.sendMessage({
+      action: "analyzeBoard",
+      pins: currentScanData.pins,
+      budget: { min, max },
+    });
+
+    if (!response || !response.success) {
+      // Go back to results and show error
+      showState("results");
+      showSourceError(response?.error || "Something went wrong. Try again.");
+      return;
+    }
+
+    showProducts(response.result, min, max);
+  }
+
+  function showProducts(result, min, max) {
+    document.getElementById("productsTitle").textContent =
+      currentScanData.boardTitle;
+    document.getElementById("productsCount").textContent =
+      `${currentScanData.pinCount} pins`;
+
+    // Aesthetic summary
+    document.getElementById("aestheticText").textContent =
+      result.aesthetic || "A curated collection of inspiration.";
+
+    // Products
+    const products = result.products || [];
+    document.getElementById("productsLabel").textContent =
+      `${products.length} products sourced ($${min}-$${max})`;
+
+    const list = document.getElementById("productsList");
+    list.innerHTML = "";
+
+    for (const product of products) {
+      const card = document.createElement("div");
+      card.className = "product-card";
+
+      const searchUrl = `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(product.search_query || product.name)}`;
+
+      card.innerHTML = `
+        <div class="product-category">${escapeHtml(product.category || "")}</div>
+        <div class="product-top">
+          <span class="product-name">${escapeHtml(product.name)}</span>
+          <span class="product-price">${escapeHtml(product.price_estimate || "")}</span>
+        </div>
+        <div class="product-desc">${escapeHtml(product.description || "")}</div>
+        <a href="${searchUrl}" target="_blank" class="product-link">Find this product &rarr;</a>
+      `;
+
+      list.appendChild(card);
+    }
+
+    showState("products");
+  }
+
+  // --- Helpers ---
+
+  function showState(state) {
+    initialState.style.display = state === "initial" ? "block" : "none";
+    resultsState.style.display = state === "results" ? "block" : "none";
+    analyzingState.style.display = state === "analyzing" ? "block" : "none";
+    productsState.style.display = state === "products" ? "block" : "none";
   }
 
   function showError(message) {
@@ -148,5 +264,19 @@ document.addEventListener("DOMContentLoaded", () => {
     statusMessage.innerHTML = `<p>${message}</p>`;
     scanBtn.disabled = false;
     scanBtn.textContent = "Try Again";
+  }
+
+  function showSourceError(message) {
+    sourceError.textContent = message;
+    sourceError.style.display = "block";
+    setTimeout(() => {
+      sourceError.style.display = "none";
+    }, 5000);
+  }
+
+  function escapeHtml(str) {
+    const div = document.createElement("div");
+    div.textContent = str;
+    return div.innerHTML;
   }
 });
